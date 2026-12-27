@@ -13,7 +13,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from .processing import BatConfig
 
@@ -43,6 +43,13 @@ class Settings(BaseModel):
         )
 
 
+def _write_text(path: Path, text: str) -> None:
+    """Replaces the file in one step, so being stopped part-way cannot leave half of it."""
+    partial = path.with_name(path.name + ".tmp")
+    partial.write_text(text, encoding="utf-8")
+    partial.replace(path)
+
+
 class SettingsStore:
     def __init__(self, path: Path) -> None:
         self._path = path
@@ -53,13 +60,13 @@ class SettingsStore:
             return Settings()
         try:
             return Settings.model_validate_json(self._path.read_text(encoding="utf-8"))
-        except (ValidationError, OSError) as exc:
+        except (ValueError, OSError) as exc:  # bad JSON, bad values or not even text
             log.warning("ignoring unreadable settings file %s: %s", self._path, exc)
             return Settings()
 
     def save(self, settings: Settings) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(settings.model_dump_json(indent=2), encoding="utf-8")
+        _write_text(self._path, settings.model_dump_json(indent=2))
         self.current = settings
 
 
@@ -82,7 +89,7 @@ class SwingStore:
             try:
                 record = json.loads(path.read_text(encoding="utf-8"))
                 self._index[record["id"]] = _summary(record)
-            except (OSError, ValueError, KeyError) as exc:
+            except (OSError, ValueError, KeyError, TypeError) as exc:
                 log.warning("skipping unreadable swing file %s: %s", path.name, exc)
 
     def _paths(self, swing_id: str) -> tuple[Path, Path]:
@@ -105,7 +112,7 @@ class SwingStore:
         }
         json_path, bin_path = self._paths(swing_id)
         bin_path.write_bytes(blob)
-        json_path.write_text(json.dumps(record), encoding="utf-8")
+        _write_text(json_path, json.dumps(record))
         self._index[swing_id] = _summary(record)
         return record
 
@@ -128,7 +135,7 @@ class SwingStore:
         record = self.get(swing_id)
         record.update(result)
         json_path, _ = self._paths(swing_id)
-        json_path.write_text(json.dumps(record), encoding="utf-8")
+        _write_text(json_path, json.dumps(record))
         self._index[swing_id] = _summary(record)
 
     def delete(self, swing_id: str) -> None:

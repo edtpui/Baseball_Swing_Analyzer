@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,8 +21,8 @@ from .storage import Settings, SettingsStore, SwingStore
 log = logging.getLogger(__name__)
 
 TRANSFER_STALL_S = 2.5
+WATCH_INTERVAL_S = 0.5
 MAX_RESENDS = 2
-CLIENT_QUEUE = 128
 
 
 class SensorLink(Protocol):
@@ -39,19 +40,32 @@ class ServerOptions:
 
 
 class _Client:
-    """One browser connection with its own bounded send queue."""
+    """What is waiting to go to one browser.
 
-    def __init__(self, socket: WebSocket) -> None:
-        self.socket = socket
-        self.queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=CLIENT_QUEUE)
+    Every event is kept, in order. Of the 30 Hz live frames only the newest is,
+    so a browser that cannot keep up skips frames and never misses an event.
+    """
+
+    def __init__(self) -> None:
+        self._events: deque[dict] = deque()
+        self._live: dict | None = None
+        self._waiting = asyncio.Event()
 
     def offer(self, message: dict, droppable: bool) -> None:
-        if self.queue.full():
-            if droppable:
-                return
-            # A browser that cannot keep up loses the oldest queued frame, never an event.
-            self.queue.get_nowait()
-        self.queue.put_nowait(message)
+        if droppable:
+            self._live = message
+        else:
+            self._events.append(message)
+        self._waiting.set()
+
+    async def next(self) -> dict:
+        while not self._events and self._live is None:
+            self._waiting.clear()
+            await self._waiting.wait()
+        if self._events:
+            return self._events.popleft()
+        message, self._live = self._live, None
+        return message
 
 
 class Hub:
@@ -67,6 +81,11 @@ class Hub:
         self._assembler = protocol.TransferAssembler()
         self._last_swing_packet = 0.0
         self._resends: dict[int, int] = {}
+        # The sensor numbers its swings and holds the newest until the next one, so
+        # a swing the link lost can be asked for again.
+        self._newest_swing: int | None = None
+        self._received_swing: int | None = None
+        self._abandoned_swing: int | None = None
         self._tasks: set[asyncio.Task] = set()
 
     # --- link callbacks (always called on the event loop) -----------------
@@ -75,18 +94,25 @@ class Hub:
         self.status = status
         self.broadcast({"type": "status", "status": status})
         if status.get("state") == "connected":
+            self._resends.clear()
             self._spawn(self._push_thresholds())
+        else:
+            self._assembler.abort()
 
     def on_live(self, data: bytes) -> None:
         try:
             if data and data[0] == protocol.PKT_SUMMARY:
                 summary = protocol.parse_summary(data)
+                self._note_newest_swing(summary.swing_id)
                 self.broadcast({"type": "summary", "summary": summary.__dict__})
                 return
             live = protocol.parse_live(data)
         except protocol.ProtocolError as exc:
             log.debug("dropped packet: %s", exc)
             return
+        if self._newest_swing is None:
+            self._abandoned_swing = live.swing_count  # made before this server was listening
+        self._note_newest_swing(live.swing_count)
         self.broadcast({"type": "live", "live": live.__dict__}, droppable=True)
 
     def on_swing_packet(self, data: bytes) -> None:
@@ -95,7 +121,10 @@ class Hub:
         if result is None:
             return
         if result.ok:
+            if result.swing_id == self._received_swing:
+                return  # a resend that crossed with the original
             self._resends.pop(result.swing_id, None)
+            self._received_swing = result.swing_id
             self._spawn(self._finish_swing(result.swing_id, result.blob))
         else:
             self._spawn(self._retry_transfer(result.swing_id, result.error))
@@ -123,24 +152,48 @@ class Hub:
             raise RuntimeError("sensor link is not running")
         await self.link.send_command(data)
 
+    def _swing_outstanding(self) -> bool:
+        return self._newest_swing not in (None, 0, self._received_swing, self._abandoned_swing)
+
+    def _note_newest_swing(self, number: int) -> None:
+        """Follows the sensor's swing counter, which comes with every live packet."""
+        previous = self._newest_swing
+        if number == previous:
+            return
+        restarted = previous is not None and number < previous
+        if self._swing_outstanding():
+            reason = "the sensor restarted" if restarted else "the next swing replaced it"
+            self._give_up(previous, f"{reason} before it was sent")
+        if restarted:  # and its numbering with it
+            self._received_swing = self._abandoned_swing = None
+        self._newest_swing = number
+        self._last_swing_packet = asyncio.get_running_loop().time()
+
+    def _give_up(self, swing_id: int, error: str) -> None:
+        self._resends.pop(swing_id, None)
+        self._abandoned_swing = swing_id
+        self.broadcast({"type": "swing_error", "swing_id": swing_id, "error": error})
+
     async def _retry_transfer(self, swing_id: int, error: str) -> None:
         attempts = self._resends.get(swing_id, 0)
         if attempts >= MAX_RESENDS:
-            self._resends.pop(swing_id, None)
-            self.broadcast({"type": "swing_error", "swing_id": swing_id, "error": f"transfer failed: {error}"})
+            self._give_up(swing_id, f"transfer failed: {error}")
             return
         self._resends[swing_id] = attempts + 1
         log.warning("swing %d transfer failed (%s); asking the sensor to resend", swing_id, error)
         try:
             await self.send_command(protocol.command_resend())
         except RuntimeError as exc:
-            self._resends.pop(swing_id, None)
-            self.broadcast({"type": "swing_error", "swing_id": swing_id, "error": f"transfer failed: {exc}"})
+            # The sensor still has the swing: watch_transfers asks again once it is back.
+            log.warning("could not ask for swing %d: %s", swing_id, exc)
 
     async def _finish_swing(self, swing_id: int, blob: bytes) -> None:
         try:
             raw = protocol.parse_blob(blob)
-            result = await asyncio.to_thread(process_swing, raw, self.settings.current.bat())
+            bat = None
+            while bat != self.settings.current.bat():  # again if the bat is changed meanwhile
+                bat = self.settings.current.bat()
+                result = await asyncio.to_thread(process_swing, raw, bat)
         except (protocol.ProtocolError, ValueError) as exc:
             log.warning("swing %d could not be processed: %s", swing_id, exc)
             self.broadcast({"type": "swing_error", "swing_id": swing_id, "error": str(exc)})
@@ -149,14 +202,24 @@ class Hub:
         self.broadcast({"type": "swing", "swing": record})
 
     async def watch_transfers(self) -> None:
-        """Asks for a resend when a transfer goes quiet before its END packet."""
+        """Asks for a resend when a swing stops arriving, or never starts to.
+
+        That includes one the sensor finished while the link was down.
+        """
         loop = asyncio.get_running_loop()
         while True:
-            await asyncio.sleep(0.5)
-            if self._assembler.active and loop.time() - self._last_swing_packet > TRANSFER_STALL_S:
-                swing_id = self._assembler.swing_id
+            await asyncio.sleep(WATCH_INTERVAL_S)
+            if self.status.get("state") != "connected" or loop.time() - self._last_swing_packet <= TRANSFER_STALL_S:
+                continue
+            if self._assembler.active:
+                swing_id, error = self._assembler.swing_id, "transfer stalled"
                 self._assembler.abort()
-                await self._retry_transfer(swing_id, "transfer stalled")
+            elif self._swing_outstanding():
+                swing_id, error = self._newest_swing, "no data arrived"
+            else:
+                continue
+            self._last_swing_packet = loop.time()  # each request gets the full wait
+            await self._retry_transfer(swing_id, error)
 
     async def reprocess_all(self) -> int:
         bat = self.settings.current.bat()
@@ -166,16 +229,20 @@ class Hub:
             try:
                 raw = protocol.parse_blob(self.swings.raw(swing_id))
                 result = await asyncio.to_thread(process_swing, raw, bat)
-            except (OSError, KeyError, protocol.ProtocolError, ValueError) as exc:
+                if self.settings.current.bat() != bat:
+                    break  # changed again: that save is re-analysing everything itself
+                self.swings.replace_result(swing_id, result)
+            except KeyError:
+                continue  # deleted while it was being analysed
+            except (OSError, protocol.ProtocolError, ValueError) as exc:
                 log.warning("could not re-analyse swing %s: %s", swing_id, exc)
                 continue
-            self.swings.replace_result(swing_id, result)
             done += 1
         return done
 
     async def serve_client(self, socket: WebSocket) -> None:
         await socket.accept()
-        client = _Client(socket)
+        client = _Client()
         client.offer(self.hello(), droppable=False)
         self._clients.add(client)
 
@@ -187,7 +254,7 @@ class Hub:
         read_task = asyncio.create_task(reader())
         try:
             while not read_task.done():
-                get_task = asyncio.create_task(client.queue.get())
+                get_task = asyncio.create_task(client.next())
                 done, _ = await asyncio.wait({get_task, read_task}, return_when=asyncio.FIRST_COMPLETED)
                 if get_task in done:
                     await socket.send_json(get_task.result())

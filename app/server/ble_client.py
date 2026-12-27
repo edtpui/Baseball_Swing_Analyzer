@@ -74,6 +74,9 @@ class BleSensorLink:
             except (BleakError, OSError, asyncio.TimeoutError) as exc:
                 error = str(exc) or type(exc).__name__
                 log.warning("bluetooth link error: %s", error)
+            except Exception as exc:  # whatever went wrong, keep trying to reconnect
+                error = str(exc) or type(exc).__name__
+                log.exception("unexpected bluetooth error")
             finally:
                 self._client = None
             self._on_status({"state": "disconnected", "error": error})

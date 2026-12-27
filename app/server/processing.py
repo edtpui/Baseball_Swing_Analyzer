@@ -217,6 +217,13 @@ def process_swing(raw: RawSwing, bat: BatConfig) -> dict:
     position = _cumulative_trapezoid(velocity, dt)
     position -= position[anchor]
 
+    if impact:
+        contact = raw.impact_idx - 1  # last clean sample before the strike
+        # The strike corrupts the accelerometer, so from here on the knob is taken
+        # to coast at the velocity it had at contact.
+        velocity[contact:] = velocity[contact]
+        position[contact:] = position[contact] + velocity[contact] * (np.arange(n - contact) * dt)[:, None]
+
     axis_world = np.einsum("nij,j->ni", rot, bat.axis_body)
     omega_world = np.einsum("nij,nj->ni", rot, omega)
     perp_rate = np.hypot(omega[:, 0], omega[:, 1])
@@ -228,20 +235,13 @@ def process_swing(raw: RawSwing, bat: BatConfig) -> dict:
     sweet_speed = np.linalg.norm(sweet_velocity, axis=1)
     grip_speed = np.linalg.norm(point_velocity(bat.grip_from_knob_m), axis=1)
 
-    if impact:
-        contact = raw.impact_idx - 1  # last clean sample before the strike
-    else:
+    if not impact:
         contact = trigger + int(np.argmax(sweet_speed[trigger:]))
 
     start = contact
     threshold = SWING_START_FRACTION * perp_rate[contact]
     while start > 0 and perp_rate[start] > threshold:
         start -= 1
-
-    # The strike corrupts the accelerometer, so the knob coasts at its contact
-    # velocity for the short follow-through that is shown.
-    after = np.arange(contact + 1, n)
-    position[after] = position[contact] + velocity[contact] * ((after - contact) * dt)[:, None]
 
     contact_velocity = sweet_velocity[contact]
     contact_speed = float(sweet_speed[contact])

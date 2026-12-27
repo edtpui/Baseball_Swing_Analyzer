@@ -61,6 +61,33 @@ def test_barrel_travels_along_plus_x_at_contact():
     assert travel[0] > 0 and abs(travel[1]) < 0.1 * travel[0]
 
 
+def _hand_speed_along_path(result):
+    t = np.array(result["series"]["t_ms"]) / 1000.0
+    grip = np.array(result["path"]["knob"]) + np.array(result["path"]["dir"]) * BAT.grip_from_knob_m
+    return np.linalg.norm(np.gradient(grip, t, axis=0), axis=1)
+
+
+def test_speed_curve_matches_the_drawn_path_after_a_hard_strike():
+    raw = synthesize_swing(SwingParams(), np.random.default_rng(2)).raw
+    # Ringing of around 100 g for several samples, which the accelerometers cannot be trusted through.
+    for k in range(6):
+        ring = np.array([70.0, -110.0, 40.0]) * (1.0 if k % 2 == 0 else -0.35)
+        i = raw.impact_idx + k
+        raw.accel[i] = np.clip(raw.accel[i] + ring / raw.accel_g_per_lsb, -32768, 32767)
+        raw.accel_hi[i] = np.clip(raw.accel_hi[i] + ring / raw.hi_accel_g_per_lsb, -32768, 32767)
+    result = process_swing(raw, BAT)
+    after = slice(result["path"]["contact_index"] + 2, -1)
+    np.testing.assert_allclose(result["series"]["hand_speed_mps"][after], _hand_speed_along_path(result)[after], atol=0.1)
+
+
+def test_dry_swing_follow_through_is_measured_not_assumed():
+    result = process_swing(synthesize_swing(SwingParams(impact=False), np.random.default_rng(2)).raw, BAT)
+    knob = np.array(result["path"]["knob"][result["path"]["contact_index"] :])
+    first, last = knob[1] - knob[0], knob[-1] - knob[-2]
+    turned = np.degrees(np.arccos(first @ last / np.linalg.norm(first) / np.linalg.norm(last)))
+    assert turned > 30.0  # the hands keep going round; nothing knocked them onto a straight line
+
+
 FAST = dict(peak_rate_dps=2400.0, hand_radius_m=0.45, hand_ratio=0.5)  # over 16 g at the knob
 
 

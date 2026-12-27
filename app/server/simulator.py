@@ -363,7 +363,6 @@ class SimulatedSensor:
     async def _play(self, swing: SyntheticSwing) -> None:
         raw = swing.raw
         fs = raw.sample_rate_hz
-        self._swing_count += 1
         gyro_dps = np.linalg.norm(raw.gyro.astype(float) * raw.gyro_dps_per_lsb, axis=1)
         accel_g = np.linalg.norm(raw.accel.astype(float) * raw.accel_g_per_lsb, axis=1)
         step = max(1, int(round(fs / LIVE_HZ)))
@@ -371,6 +370,7 @@ class SimulatedSensor:
             self._live(swing.quaternions[i], 1 if i >= raw.trigger_idx else 0, float(gyro_dps[i]), float(accel_g[i]))
             await asyncio.sleep(step / fs)
 
+        self._swing_count += 1
         duration_ms = int(round((raw.sample_count - raw.trigger_idx) * 1000.0 / fs))
         self._on_live(protocol.build_summary(raw, duration_ms))
         blob = protocol.build_blob(raw)
