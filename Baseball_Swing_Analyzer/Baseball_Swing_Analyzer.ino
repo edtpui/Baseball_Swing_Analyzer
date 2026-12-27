@@ -220,6 +220,18 @@ void handleSample(const ImuSample &s) {
 void pollImu() {
   ImuSample batch[POLL_BATCH];
   int n = imu.poll(batch, POLL_BATCH);
+  for (int i = 0; i < n; i++) {
+    handleSample(batch[i]);
+  }
+  if (imu.takeOverrun()) {
+    overruns++;
+    overrunSinceLive = true;
+    rateWindowDirty = true;
+    SwingResult result;
+    if (capture.gap(result)) {
+      finishSwing(result);
+    }
+  }
   if (n < 0) {
     if (++busErrors >= MAX_BUS_ERRORS) {
       imuOk = false;
@@ -231,16 +243,6 @@ void pollImu() {
     return;
   }
   busErrors = 0;
-
-  if (imu.takeOverrun()) {
-    overruns++;
-    overrunSinceLive = true;
-    rateWindowDirty = true;
-    capture.reset();
-  }
-  for (int i = 0; i < n; i++) {
-    handleSample(batch[i]);
-  }
   totalSamples += (uint32_t)n;
   updateSampleRate(n);
   if (n == 0) {

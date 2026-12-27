@@ -53,7 +53,7 @@ class BleLink : public BLEServerCallbacks, public BLECharacteristicCallbacks {
 
   std::atomic<bool> _connected{false};
   std::atomic<bool> _newConnection{false};
-  std::atomic<bool> _notifyFailed{false};
+  std::atomic<bool> _notifySent{false};
 
   const uint8_t *_blob = nullptr;
   uint32_t _blobLen = 0;

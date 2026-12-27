@@ -115,7 +115,11 @@ bool Imu::probe(uint8_t addr) {
 bool Imu::restartFifo() {
   _have = 0;
   _slot = NO_SLOT;
-  return writeReg(REG_FIFO_CTRL4, FIFO_MODE_BYPASS) && writeReg(REG_FIFO_CTRL4, FIFO_MODE_CONTINUOUS);
+  // If the second write fails the FIFO is left switched off, which looks just
+  // like a sensor with nothing to say. poll() tries again until both succeed.
+  _restartPending =
+    !(writeReg(REG_FIFO_CTRL4, FIFO_MODE_BYPASS) && writeReg(REG_FIFO_CTRL4, FIFO_MODE_CONTINUOUS));
+  return !_restartPending;
 }
 
 bool Imu::takeOverrun() {
@@ -125,6 +129,9 @@ bool Imu::takeOverrun() {
 }
 
 int Imu::poll(ImuSample *out, int maxSamples) {
+  if (_restartPending && !restartFifo()) {
+    return -1;
+  }
   uint8_t status[2];
   if (!readRegs(REG_FIFO_STATUS1, status, 2)) {
     return -1;
@@ -144,7 +151,11 @@ int Imu::poll(ImuSample *out, int maxSamples) {
     // Each sample needs three words; do not read more than `out` can hold.
     batch = min(batch, WORDS_PER_SAMPLE * (maxSamples - produced));
     if (!readRegs(REG_FIFO_DATA_OUT_TAG, buf, batch * FIFO_WORD_BYTES)) {
-      return -1;
+      // The sensor may have let go of some of these words already, so what
+      // comes next does not follow on from what has been read so far.
+      _overrun = true;
+      _restartPending = true;
+      return produced > 0 ? produced : -1;
     }
     words -= batch;
 

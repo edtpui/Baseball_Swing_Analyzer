@@ -38,6 +38,41 @@ void SwingCapture::reset() {
   _confirm = 0;
 }
 
+bool SwingCapture::gap(SwingResult &result) {
+  const bool keep = _state == proto::STATE_SWINGING && _hasImpact && finish(_count - 1, result);
+  reset();
+  return keep;
+}
+
+bool SwingCapture::finish(uint32_t last, SwingResult &result) {
+  _state = proto::STATE_SETTLING;
+  _quiet = 0;
+  const uint32_t swingSamples = last - _triggerAbs;
+  if (_peakDps < _minPeakDps || swingSamples < cfg::MIN_SWING_SAMPLES) {
+    return false;
+  }
+
+  uint32_t startAbs = _triggerAbs >= cfg::PRE_SAMPLES ? _triggerAbs - cfg::PRE_SAMPLES : 0;
+  startAbs = max(startAbs, _validFrom);
+  if (last - startAbs + 1 > cfg::MAX_WINDOW_SAMPLES) {
+    startAbs = last + 1 - cfg::MAX_WINDOW_SAMPLES;
+  }
+  // The pre-roll can be cut short right after boot or a FIFO overrun, but
+  // the trigger itself is always inside the window.
+  startAbs = min(startAbs, _triggerAbs);
+
+  result.startAbs = startAbs;
+  result.count = (uint16_t)(last - startAbs + 1);
+  result.triggerIdx = (uint16_t)(_triggerAbs - startAbs);
+  result.peakIdx = (uint16_t)(_peakAbs - startAbs);
+  result.impactIdx = _hasImpact ? (int16_t)(_impactAbs - startAbs) : -1;
+  result.flags = _flags | proto::SWING_FLAG_HAS_HI_ACCEL;
+  result.swingSamples = (uint16_t)swingSamples;
+  result.peakOmegaDps = _peakDps;
+  result.peakAccelG = _peakAccelG;
+  return true;
+}
+
 bool SwingCapture::push(const ImuSample &s, const float q[4], float perpDps, float accelG, SwingResult &result) {
   const uint32_t n = _count++;
   _ring[n & MASK] = s;
@@ -47,7 +82,9 @@ bool SwingCapture::push(const ImuSample &s, const float q[4], float perpDps, flo
 
   float accelStepG = 0.0f, gyroStepDps = 0.0f;
   if (_hasPrev) {
-    accelStepG = stepNorm(s.a, _prev.a, cfg::ACCEL_G_PER_LSB);
+    // The low-g channel can already be at its limit when the ball arrives, and
+    // then only the high-g one sees the strike.
+    accelStepG = max(stepNorm(s.a, _prev.a, cfg::ACCEL_G_PER_LSB), stepNorm(s.h, _prev.h, cfg::HI_ACCEL_G_PER_LSB));
     gyroStepDps = stepNorm(s.g, _prev.g, cfg::GYRO_DPS_PER_LSB);
   }
   _prev = s;
@@ -108,35 +145,7 @@ bool SwingCapture::push(const ImuSample &s, const float q[4], float perpDps, flo
         ended = true;
         _flags |= proto::SWING_FLAG_TIMED_OUT;
       }
-      if (!ended) {
-        return false;
-      }
-
-      _state = proto::STATE_SETTLING;
-      _quiet = 0;
-      if (_peakDps < _minPeakDps || swingSamples < cfg::MIN_SWING_SAMPLES) {
-        return false;
-      }
-
-      uint32_t startAbs = _triggerAbs >= cfg::PRE_SAMPLES ? _triggerAbs - cfg::PRE_SAMPLES : 0;
-      startAbs = max(startAbs, _validFrom);
-      if (n - startAbs + 1 > cfg::MAX_WINDOW_SAMPLES) {
-        startAbs = n + 1 - cfg::MAX_WINDOW_SAMPLES;
-      }
-      // The pre-roll can be cut short right after boot or a FIFO overrun, but
-      // the trigger itself is always inside the window.
-      startAbs = min(startAbs, _triggerAbs);
-
-      result.startAbs = startAbs;
-      result.count = (uint16_t)(n - startAbs + 1);
-      result.triggerIdx = (uint16_t)(_triggerAbs - startAbs);
-      result.peakIdx = (uint16_t)(_peakAbs - startAbs);
-      result.impactIdx = _hasImpact ? (int16_t)(_impactAbs - startAbs) : -1;
-      result.flags = _flags | proto::SWING_FLAG_HAS_HI_ACCEL;
-      result.swingSamples = (uint16_t)swingSamples;
-      result.peakOmegaDps = _peakDps;
-      result.peakAccelG = _peakAccelG;
-      return true;
+      return ended && finish(n, result);
     }
 
     case proto::STATE_SETTLING:

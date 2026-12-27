@@ -9,7 +9,7 @@
 namespace cfg {
 
 constexpr char DEVICE_NAME[] = "SwingSensor";
-constexpr char FW_VERSION[] = "2.0.0";
+constexpr char FW_VERSION[] = "2.0.1";
 
 // --- IMU ---------------------------------------------------------------
 constexpr uint32_t I2C_HZ = 400000;

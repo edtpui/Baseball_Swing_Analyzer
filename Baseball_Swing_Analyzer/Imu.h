@@ -24,7 +24,8 @@ class Imu {
   // Returns the number written to `out`, or -1 on an I2C failure.
   int poll(ImuSample *out, int maxSamples);
 
-  // True once after the FIFO overflowed; the FIFO has already been restarted.
+  // True once after samples were lost, because the FIFO overflowed or reading
+  // it failed part-way. The loss comes after any samples that same poll() returned.
   bool takeOverrun();
 
   uint8_t address() const { return _addr; }
@@ -41,6 +42,7 @@ class Imu {
   uint8_t _have = 0;     // which channels of _pending have arrived
   uint8_t _slot = 0xFF;  // FIFO slot counter the pending words belong to
   bool _overrun = false;
+  bool _restartPending = false;  // the FIFO is to be emptied before it is read again
   uint32_t _tagErrors = 0;
   ImuSample _pending{};
 };

@@ -116,9 +116,7 @@ void BleLink::onWrite(BLECharacteristic *characteristic) {
 }
 
 void BleLink::onStatus(BLECharacteristic *, Status status, uint32_t) {
-  if (status != SUCCESS_NOTIFY && status != SUCCESS_INDICATE) {
-    _notifyFailed.store(true);
-  }
+  _notifySent.store(status == SUCCESS_NOTIFY || status == SUCCESS_INDICATE);
 }
 
 bool BleLink::takeCommand(LinkCommand &out) {
@@ -134,10 +132,12 @@ void BleLink::sendLive(const uint8_t *data, size_t len) {
 }
 
 bool BleLink::notifySwing(const uint8_t *data, size_t len) {
-  _notifyFailed.store(false);
+  // The library can skip a client without reporting any status, so only a
+  // reported success counts as sent.
+  _notifySent.store(false);
   _swing->setValue(data, len);
   _swing->notify();
-  return !_notifyFailed.load();
+  return _notifySent.load();
 }
 
 bool BleLink::startTransfer(const uint8_t *blob, uint32_t len, uint16_t swingId) {

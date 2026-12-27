@@ -24,9 +24,14 @@ class SwingCapture {
  public:
   void setThresholds(uint16_t startDps, uint16_t minPeakDps);
 
-  // Forgets history after a gap in the sample stream, and re-arms only once
-  // the bat has been quiet for REARM_QUIET_SAMPLES.
+  // Forgets history, and re-arms only once the bat has been quiet for
+  // REARM_QUIET_SAMPLES.
   void reset();
+
+  // Call when samples have been lost: resets, since what follows does not join
+  // up with what came before. A swing that had already met the ball is complete
+  // enough to keep; returns true when `result` describes one.
+  bool gap(SwingResult &result);
 
   // Stores one sample. Returns true when `result` describes a finished swing.
   bool push(const ImuSample &s, const float q[4], float perpDps, float accelG, SwingResult &result);
@@ -37,6 +42,9 @@ class SwingCapture {
   void quaternionAt(uint32_t abs, float q[4]) const;
 
  private:
+  // Ends the current swing at sample `last`. Returns true when it was a real one.
+  bool finish(uint32_t last, SwingResult &result);
+
   static constexpr uint32_t MASK = cfg::RING_SAMPLES - 1;
 
   ImuSample _ring[cfg::RING_SAMPLES];
