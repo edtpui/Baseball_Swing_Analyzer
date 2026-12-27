@@ -5,6 +5,7 @@ __pycache__/
 
 # Recorded swings and settings
 app/data/
+app/data-demo/
 
 # Dashboard build output and dependencies
 app/web/node_modules/
