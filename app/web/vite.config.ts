@@ -5,7 +5,7 @@ import { defineConfig } from "vite"
 
 // `npm run dev` forwards API and WebSocket calls to the Python server.
 // Override with: set SWING_SERVER=http://127.0.0.1:9000 && npm run dev
-const SERVER = process.env.SWING_SERVER ?? "http://127.0.0.1:8000"
+const SERVER = process.env.SWING_SERVER ?? "http://127.0.0.1:8500"
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],

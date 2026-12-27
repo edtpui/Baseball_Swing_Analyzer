@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { memo, useEffect, useMemo, useRef, useState } from "react"
 
 import { fixed, niceScale, speed } from "@/lib/format"
 import type { SpeedUnit, SwingRecord } from "@/lib/types"
@@ -15,10 +15,13 @@ const HEIGHT = 232
 const MARGIN = { top: 22, right: 58, bottom: 34, left: 40 }
 const TABLE_STEP_MS = 20
 
-export function SpeedChart({ swing, unit, cursorIndex, onSeek }: SpeedChartProps) {
+export const SpeedChart = memo(function SpeedChart({ swing, unit, cursorIndex, onSeek }: SpeedChartProps) {
   const wrapRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(640)
-  const [hover, setHover] = useState<number | null>(null)
+  // A position read from one swing means nothing on the next, which can arrive
+  // under a resting pointer and may have fewer points.
+  const [hovered, setHovered] = useState<{ swing: SwingRecord; index: number } | null>(null)
+  const hover = hovered?.swing === swing ? hovered.index : null
 
   useEffect(() => {
     const element = wrapRef.current
@@ -78,7 +81,8 @@ export function SpeedChart({ swing, unit, cursorIndex, onSeek }: SpeedChartProps
 
   const tooltipLeft = hover === null ? 0 : xOf(t[hover])
   const tooltipFlip = tooltipLeft > width - 190
-  const contactLabel = swing.metrics.impact ? "Contact" : "Peak speed"
+  const impact = swing.metrics.impact
+  const contactLabel = impact ? "Contact" : "Fastest point"
 
   const tableRows = useMemo(() => {
     const rows: number[] = []
@@ -97,15 +101,15 @@ export function SpeedChart({ swing, unit, cursorIndex, onSeek }: SpeedChartProps
       <div className="mb-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink-secondary">
         <span className="inline-flex items-center gap-1.5">
           <span className="h-0.5 w-4 rounded-full bg-series-bat" />
-          Bat speed, sweet spot
+          Bat speed (sweet spot)
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="h-0.5 w-4 rounded-full bg-series-hand" />
-          Hand speed, grip
+          Hand speed (grip)
         </span>
         <span className="inline-flex items-center gap-1.5 text-ink-muted">
           <span className="w-4 border-t-2 border-dashed border-ink-muted" />
-          After contact, estimated
+          {impact ? "After contact, estimated" : "After the fastest point"}
         </span>
       </div>
 
@@ -114,10 +118,10 @@ export function SpeedChart({ swing, unit, cursorIndex, onSeek }: SpeedChartProps
           width={width}
           height={HEIGHT}
           role="img"
-          aria-label={`Bat speed and hand speed in ${unit} against time relative to contact`}
+          aria-label={`Bat speed and hand speed in ${unit} against time relative to ${contactLabel.toLowerCase()}`}
           className="block select-none"
-          onPointerMove={(e) => setHover(nearestIndex(e.clientX, e.currentTarget.getBoundingClientRect()))}
-          onPointerLeave={() => setHover(null)}
+          onPointerMove={(e) => setHovered({ swing, index: nearestIndex(e.clientX, e.currentTarget.getBoundingClientRect()) })}
+          onPointerLeave={() => setHovered(null)}
           onClick={(e) => onSeek(nearestIndex(e.clientX, e.currentTarget.getBoundingClientRect()))}
         >
           {yTicks.map((v) => (
@@ -221,7 +225,7 @@ export function SpeedChart({ swing, unit, cursorIndex, onSeek }: SpeedChartProps
           >
             <div className="mb-1 tabular-nums text-ink-muted">
               {t[hover] === 0 ? contactLabel : `${fixed(Math.abs(t[hover]), 0)} ms ${t[hover] < 0 ? "before" : "after"}`}
-              {hover > contact && " (estimated)"}
+              {impact && hover > contact && " (estimated)"}
             </div>
             <div className="flex items-center justify-between gap-3">
               <span className="inline-flex items-center gap-1.5 text-ink-secondary">
@@ -270,4 +274,4 @@ export function SpeedChart({ swing, unit, cursorIndex, onSeek }: SpeedChartProps
       </details>
     </div>
   )
-}
+})

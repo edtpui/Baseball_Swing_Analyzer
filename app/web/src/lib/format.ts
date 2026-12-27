@@ -19,16 +19,19 @@ export function signed(value: number, digits = 1): string {
   return value > 0 && Number(text) !== 0 ? `+${text}` : text
 }
 
+const CLOCK = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+const DAY = new Intl.DateTimeFormat([], { weekday: "short", month: "short", day: "numeric" })
+
 export function clockTime(iso: string): string {
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return iso
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+  return CLOCK.format(date)
 }
 
 export function dayLabel(iso: string): string {
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return iso
-  return date.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })
+  return DAY.format(date)
 }
 
 /** Unit vector from knob to barrel in the world frame (Z up) for a sensor quaternion. */

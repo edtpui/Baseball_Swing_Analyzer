@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 import * as THREE from "three"
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js"
 import { Line2 } from "three/examples/jsm/lines/Line2.js"
@@ -31,9 +31,20 @@ interface BatSceneProps {
 // The sensor cannot know its height above the ground, so the hands are drawn
 // at a typical contact height. Only the shape of the path is measured.
 const HAND_HEIGHT_M = 1.0
+const FOV_DEG = 38
+// Width a panel needs, relative to its height, to show the bat from end to end:
+// at any angle when live, and through the whole of a replayed swing.
+const FULL_VIEW_ASPECT = { live: 1.2, replay: 2.3 }
 const END_HOLD_S = 0.8
 const FAN_STRIDE = 2
 const UP = new THREE.Vector3(0, 1, 0)
+
+/** A panel too narrow for the framing shows more above and below instead of losing the sides. */
+function fitCamera(camera: THREE.PerspectiveCamera, mode: BatSceneProps["mode"]) {
+  const widen = Math.max(1, FULL_VIEW_ASPECT[mode] / camera.aspect)
+  camera.fov = 2 * THREE.MathUtils.radToDeg(Math.atan(Math.tan(THREE.MathUtils.degToRad(FOV_DEG / 2)) * widen))
+  camera.updateProjectionMatrix()
+}
 
 /** World frame is Z up; three.js is Y up. */
 function toScene(x: number, y: number, z: number): THREE.Vector3 {
@@ -215,6 +226,7 @@ export function BatScene(props: BatSceneProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const handlesRef = useRef<SceneHandles | null>(null)
   const propsRef = useRef(props)
+  const [unavailable, setUnavailable] = useState(false)
   propsRef.current = props
 
   // Scene lifetime: created once, torn down on unmount.
@@ -222,7 +234,13 @@ export function BatScene(props: BatSceneProps) {
     const container = containerRef.current
     if (!container) return
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
+    let renderer: THREE.WebGLRenderer
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
+    } catch {
+      setUnavailable(true)
+      return
+    }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
     renderer.setClearColor(0x000000, 0)
     container.appendChild(renderer.domElement)
@@ -233,9 +251,10 @@ export function BatScene(props: BatSceneProps) {
     sun.position.set(2, 4, 3)
     scene.add(sun)
 
-    const camera = new THREE.PerspectiveCamera(38, 1, 0.05, 50)
+    const camera = new THREE.PerspectiveCamera(FOV_DEG, 1, 0.05, 50)
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
+    renderer.domElement.style.touchAction = "pan-y" // a finger moving up or down scrolls the page
     controls.enablePan = false
     controls.minDistance = 0.8
     controls.maxDistance = 9
@@ -282,7 +301,7 @@ export function BatScene(props: BatSceneProps) {
       size.set(width, height)
       renderer.setSize(width, height, false)
       camera.aspect = width / height
-      camera.updateProjectionMatrix()
+      fitCamera(camera, propsRef.current.mode)
       for (const m of handles.lineMaterials) m.resolution.copy(size)
     }
     const observer = new ResizeObserver(resize)
@@ -437,8 +456,17 @@ export function BatScene(props: BatSceneProps) {
       handles.controls.target.copy(toScene(0, 0, 1.3))
       handles.camera.position.copy(toScene(1.4, -1.6, 1.75))
     }
+    fitCamera(handles.camera, props.mode)
     handles.controls.update()
   }, [props.mode])
 
-  return <div ref={containerRef} className="absolute inset-0 touch-none [&>canvas]:block [&>canvas]:size-full" />
+  return (
+    <div ref={containerRef} className="absolute inset-0 touch-pan-y [&>canvas]:block [&>canvas]:size-full">
+      {unavailable && (
+        <p className="absolute inset-x-4 bottom-10 mx-auto w-fit rounded-md border border-line bg-surface px-3 py-2 text-sm text-ink-secondary">
+          The 3D view needs WebGL, which this browser has turned off or does not support. Everything else still works.
+        </p>
+      )}
+    </div>
+  )
 }

@@ -54,31 +54,48 @@ export function useSwingServer(): SwingServer {
   const liveRef = useRef<LiveData | null>(null)
   const liveAtRef = useRef(0)
   const selectedIdRef = useRef<string | null>(null)
+  // Replies can arrive out of order, so each request takes a number and only the
+  // latest of its kind may change what is shown.
+  const swingRequestRef = useRef(0)
+  const listRequestRef = useRef(0)
+  const listPendingRef = useRef(false)
 
   const report = useCallback((error: unknown, context: string) => {
     const detail = error instanceof Error ? error.message : String(error)
     setNotice(`${context}: ${detail}`)
   }, [])
 
+  const openSwing = useCallback(async (id: string) => {
+    selectedIdRef.current = id
+    const request = ++swingRequestRef.current
+    const record = await api.getSwing(id)
+    if (request === swingRequestRef.current) setSelected(record)
+  }, [])
+
   const refreshSwings = useCallback(async () => {
+    const request = ++listRequestRef.current
+    listPendingRef.current = true
     try {
       const list = await api.listSwings()
+      if (request !== listRequestRef.current) return
+      listPendingRef.current = false
       setSwings(list)
-      const current = selectedIdRef.current
-      if (current && list.some((s) => s.id === current)) {
-        // Stored swings are re-analysed when the bat dimensions change.
-        setSelected(await api.getSwing(current))
-      } else if (list.length > 0) {
-        selectedIdRef.current = list[0].id
-        setSelected(await api.getSwing(list[0].id))
+      const wanted = list.find((s) => s.id === selectedIdRef.current) ?? list[0]
+      if (wanted) {
+        // Loaded even if it is already shown: stored swings are re-analysed when
+        // the bat dimensions change.
+        await openSwing(wanted.id)
       } else {
         selectedIdRef.current = null
+        swingRequestRef.current++
         setSelected(null)
       }
     } catch (error) {
+      if (request !== listRequestRef.current) return
+      listPendingRef.current = false
       report(error, "Could not load swing history")
     }
-  }, [report])
+  }, [openSwing, report])
 
   useEffect(() => {
     let ws: WebSocket | null = null
@@ -95,7 +112,11 @@ export function useSwingServer(): SwingServer {
           void refreshSwings()
           break
         case "status":
-          setStatus(message.status)
+          // The reason for a failure comes once, and the next attempt starts seconds
+          // later, so it is kept until the sensor connects or a new reason arrives.
+          setStatus((previous) =>
+            message.status.state === "connected" ? message.status : { error: previous.error, ...message.status },
+          )
           if (message.status.state !== "connected") {
             liveRef.current = null
             setReceiving(null)
@@ -111,6 +132,7 @@ export function useSwingServer(): SwingServer {
         case "swing":
           setReceiving(null)
           selectedIdRef.current = message.swing.id
+          swingRequestRef.current++
           setSelected(message.swing)
           setSwings((list) => [
             {
@@ -122,10 +144,12 @@ export function useSwingServer(): SwingServer {
             },
             ...list.filter((s) => s.id !== message.swing.id),
           ])
+          // A list already on its way may have been made before this swing.
+          if (listPendingRef.current) void refreshSwings()
           break
         case "swing_error":
           setReceiving(null)
-          setNotice(`Swing ${message.swing_id} was lost: ${message.error}`)
+          setNotice(`One swing did not come through, so please swing again. (${message.error})`)
           break
         case "settings":
           setSettings(message.settings)
@@ -138,7 +162,6 @@ export function useSwingServer(): SwingServer {
 
     const connect = () => {
       if (disposed) return
-      setSocket("connecting")
       const scheme = window.location.protocol === "https:" ? "wss" : "ws"
       ws = new WebSocket(`${scheme}://${window.location.host}/ws`)
       ws.onopen = () => {
@@ -155,6 +178,7 @@ export function useSwingServer(): SwingServer {
       ws.onclose = () => {
         if (disposed) return
         setSocket("closed")
+        setReceiving(null)
         liveRef.current = null
         retryTimer = window.setTimeout(connect, retryDelay)
         retryDelay = Math.min(retryDelay * 2, RECONNECT_MAX_MS)
@@ -179,14 +203,12 @@ export function useSwingServer(): SwingServer {
   const selectSwing = useCallback(
     async (id: string) => {
       try {
-        const record = await api.getSwing(id)
-        selectedIdRef.current = id
-        setSelected(record)
+        await openSwing(id)
       } catch (error) {
         report(error, "Could not open that swing")
       }
     },
-    [report],
+    [openSwing, report],
   )
 
   const deleteSwing = useCallback(
@@ -210,7 +232,7 @@ export function useSwingServer(): SwingServer {
   const recalibrate = useCallback(async () => {
     try {
       await api.recalibrate()
-      setNotice("Recalibrating: rest the bat on something solid for a second.")
+      setNotice("Calibrating: lay the bat on something solid, hands off, for a second.")
     } catch (error) {
       report(error, "Could not start calibration")
     }

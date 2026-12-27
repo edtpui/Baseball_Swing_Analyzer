@@ -71,10 +71,11 @@
 
   --ink: #0b0b0b;
   --ink-secondary: #52514e;
-  --ink-muted: #6f6d67;
+  --ink-muted: #64625d;
 
   --line: #e1e0d9;
   --line-strong: #c3c2b7;
+  --field-line: #85837c;
 
   --accent: #256abf;
   --accent-hover: #1c5cab;
@@ -106,6 +107,7 @@
 
   --line: #2c2c2a;
   --line-strong: #454541;
+  --field-line: #77756f;
 
   --accent: #3987e5;
   --accent-hover: #5598e7;
@@ -213,16 +215,63 @@
     padding: 0;
   }
 
+  /* A row of buttons of which one is on, marked with aria-pressed. */
+  .segments {
+    display: inline-flex;
+    overflow: hidden;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-md);
+  }
+  .segments > button {
+    height: 1.875rem;
+    padding: 0 0.75rem;
+    background-color: var(--surface);
+    color: var(--ink-secondary);
+    font-size: 0.75rem;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .segments > button:hover:not(:disabled) {
+    background-color: var(--surface-hover);
+  }
+  .segments > button:disabled {
+    opacity: 0.5;
+  }
+  .segments > button[aria-pressed="true"] {
+    background-color: var(--accent);
+    color: var(--accent-ink);
+  }
+  .segments > button:focus-visible {
+    /* Drawn inside, because the group clips anything outside it. */
+    outline-color: currentColor;
+    outline-offset: -4px;
+  }
+
   .field {
     height: 2rem;
     width: 100%;
     padding: 0 0.5rem;
-    border: 1px solid var(--line-strong);
+    border: 1px solid var(--field-line);
     border-radius: var(--radius-md);
     background-color: var(--surface);
     color: var(--ink);
     font-size: 0.8125rem;
     font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Fingers need bigger targets, and iOS zooms in on fields with small text. */
+@media (pointer: coarse) {
+  .btn,
+  .field,
+  .segments > button {
+    min-height: 2.75rem;
+  }
+  .btn-icon {
+    min-width: 2.75rem;
+  }
+  .field {
+    font-size: 1rem;
   }
 }
 
